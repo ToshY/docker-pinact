@@ -44,10 +44,17 @@ docker run --rm \
 
 ## 🧰 Build
 
-Build docker image from [`docker-bake.hcl`](./docker-bake.hcl) with the `APPLICATION_VERSION` argument set to the desired pinact version.
+Build docker image from [`docker-bake.hcl`](./docker-bake.hcl). Without arguments, it builds the default pinact version
+(`ARG APPLICATION_VERSION` in the [`Dockerfile`](./Dockerfile)), which is kept in sync with the latest published image.
 
 ```shell
-docker buildx bake --set *.args.APPLICATION_VERSION=5.0.0
+docker buildx bake
+```
+
+Set the `APPLICATION_VERSION` argument to build a specific pinact version.
+
+```shell
+docker buildx bake --set *.args.APPLICATION_VERSION=5.0.2
 ```
 
 The built image will be available with the default tag `docker-pinact:local`.

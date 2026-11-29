@@ -19,7 +19,7 @@ and CI workflows. Changes are almost always to the build, the release automation
 | `docker-bake.hcl` | Bake targets: `image` (base), `image-local` (default, `type=docker`), `image-all` (multi-platform: `linux/amd64`, `linux/arm64`). |
 | `Taskfile.yml` | Local dev entrypoints (`task build`, `task pinact`, lint tasks, `task git:hooks`). |
 | `.githooks/pre-commit` | Runs actionlint, zizmor and pinact on staged workflow files; hadolint on a staged `Dockerfile`. Install via `task git:hooks`. |
-| `.github/workflows/release.yml` | Weekly + manual release: detect latest upstream pinact tag → build per-platform → push manifest → smoke test. |
+| `.github/workflows/release.yml` | Weekly + manual release: detect latest upstream pinact tag → build per-platform → push manifest → smoke test → bump the default version on `main`. |
 | `.github/workflows/{actionlint,hadolint,zizmor}.yml` | Lint on push/PR to `main`. |
 | `.github/workflows/pinact.yml` | Verifies actions in this repo are SHA-pinned (`fix: "false"`). |
 | `.github/workflows/security.yml` | Weekly Trivy scan of the published image (`CRITICAL` threshold). |
@@ -36,36 +36,36 @@ The upstream pinact version is a **build argument**, not a pinned module path.
 - The builder uses `GOTOOLCHAIN=auto` so a bump of upstream's `go` directive doesn't hard-fail the
   build on an older `golang:` base image.
 - `release.yml` resolves the newest upstream tag at runtime and passes it via
-  `*.args.APPLICATION_VERSION`, so the `ARG` default only affects local/manual builds.
+  `*.args.APPLICATION_VERSION`, so published images never depend on the `ARG` default.
 
-When bumping the default version, update **all** of these together:
+`ARG APPLICATION_VERSION` in the `Dockerfile` is the **single source of truth for local builds**:
+`task build`, `task pinact` and a bare `docker buildx bake` all use it. The `Taskfile.yml`
+deliberately does not pass its own version — don't add one back. The `README.md` build example
+(`docker buildx bake --set *.args.APPLICATION_VERSION=...`) mirrors the default.
 
-1. `Dockerfile` → `ARG APPLICATION_VERSION`
-2. `Taskfile.yml` → `APPLICATION_VERSION` in the `build` **and** `pinact` tasks
-3. `README.md` → the `docker buildx bake --set *.args.APPLICATION_VERSION=...` example
+Both are kept current by the **`bump` job in `release.yml`**, not by a separate tool. After a new
+image has been built, pushed and smoke-tested, it rewrites both lines and pushes a commit straight
+to `main` as `github-actions[bot]`. It only does so when:
 
-Spots 1 and 2 carry a `# renovate:` comment so Renovate keeps them current. The shared preset
-(`github>ToshY/.github//renovate/default`) uses a **custom regex manager with its own syntax** —
-`source=` / `name=`, *not* Renovate's native `datasource=` / `depName=`:
+- the run is on `main`;
+- the version is a stable `X.Y.Z` (no pre-release suffix);
+- the version is newer than the current default (`sort -V`), so a manual `FORCE` rebuild of an
+  older version never downgrades it.
 
-```dockerfile
-# renovate: source=github-tags name=suzuki-shunsuke/pinact
-ARG APPLICATION_VERSION=5.0.0
-```
-
-The comment must sit on the line directly above the `key: value` / `KEY=value` line. Using the wrong
-keyword silently disables updates — that is why the `4.1.0` → `4.1.1` bump was never proposed. Note
-the preset sets `enabledManagers: ["docker-compose", "custom.regex"]`, so Renovate's native
-`dockerfile` manager is off; base images such as `FROM golang:1.27` are handled by Dependabot
-(which also ignores `semver-patch` for docker).
+The job fails loudly if either file no longer matches its pattern, so keep the
+`ARG APPLICATION_VERSION=X.Y.Z` line and the README example in that shape. There is no Renovate or
+updatecli for pinact; don't reintroduce a separate version-detection tool — it would lag behind the
+release job and could read a different upstream source (`release.yml` scrapes the *tags* page).
+Base images such as `FROM golang:1.27` are handled by Dependabot (which also ignores
+`semver-patch` for docker).
 
 ## Commands
 
 Requires Docker and [Task](https://taskfile.dev). Run everything from the repo root.
 
 ```shell
-task build                       # build docker-pinact:local
-task pinact -- run --diff        # run the built image against this repo
+task build                       # build docker-pinact:local at the Dockerfile's default version
+task pinact -- run --diff        # run the built image against this repo (builds it if missing)
 task hadolint                    # lint Dockerfile
 task actionlint                  # lint workflows
 task zizmor                      # security-audit workflows
@@ -74,7 +74,7 @@ task zizmor                      # security-audit workflows
 Build a specific version directly:
 
 ```shell
-docker buildx bake --set '*.args.APPLICATION_VERSION=5.0.0'
+docker buildx bake --set '*.args.APPLICATION_VERSION=5.0.2'
 ```
 
 Always verify a `Dockerfile` change by actually building it, then smoke-testing the binary
@@ -85,11 +85,17 @@ the image works.
 
 - **Pin every action by full commit SHA** with a trailing `# vX.Y.Z` comment. Zizmor enforces
   `hash-pin` for all `uses:`, and the pinact workflow fails otherwise.
-- **`persist-credentials: false`** on every `actions/checkout` step.
+- **`persist-credentials: false`** on every `actions/checkout` step. A job that must push (the
+  release `bump` job) passes `GITHUB_TOKEN` via `env:` and sets the same `http.extraheader` that
+  checkout would persist, but through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`
+  environment variables — never put the token in a URL, in argv, or in `.git/config`.
 - **Never interpolate `${{ ... }}` directly inside `run:` blocks.** Pass values through `env:` and
   reference them as shell variables (`"$MY_VAR"`) — this repo consistently does so to avoid
   template-injection findings.
-- Runners are pinned to `ubuntu-24.04` (`ubuntu-24.04-arm` for arm builds).
+- Runners use `ubuntu-latest`. The arm leg of the release build matrix uses `ubuntu-26.04-arm`,
+  because GitHub has no `ubuntu-latest-arm` label — bump it whenever `ubuntu-latest` moves to a
+  newer Ubuntu release (see the `actions/runner-images` README) so both platforms build on the same
+  OS.
 - **Keep local linter pins in sync with CI.** `Taskfile.yml` and `.githooks/pre-commit` pin tool
   images by tag, while the lint workflows use the actions' bundled versions. When Dependabot bumps
   `hadolint/hadolint-action`, bump `HADOLINT_IMAGE` (and the hook) to the same hadolint version —
@@ -114,6 +120,10 @@ the image works.
 3. **build** — matrix build per platform, push by digest.
 4. **merge** — assemble and push the manifest list, tagged `latest` and the version.
 5. **test** — pull the published tag and run `run --diff` against this repo.
+6. **bump** — on `main` only, update the `Dockerfile` default and the README example to the
+   released version and push the commit (see *Version handling*). The only job with
+   `contents: write`. Pushes made with `GITHUB_TOKEN` don't trigger other workflows, so the lint
+   workflows don't run on that commit.
 
 Changes to any stage must keep the artifact names (`bake-meta`, `digests-<platform-pair>`) in sync
 between jobs.

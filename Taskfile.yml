@@ -19,11 +19,8 @@ tasks:
   build:
     desc: Build the Docker image
     silent: true
-    vars:
-      # renovate: source=github-tags name=suzuki-shunsuke/pinact
-      APPLICATION_VERSION: 5.0.0
     cmds:
-      - docker buildx bake --set *.args.APPLICATION_VERSION={{.APPLICATION_VERSION}}
+      - docker buildx bake
 
   # Pinact
   pinact:
@@ -39,13 +36,11 @@ tasks:
       $ task pinact -- run --fix
     silent: true
     vars:
-      # renovate: source=github-tags name=suzuki-shunsuke/pinact
-      APPLICATION_VERSION: 5.0.0
       PINACT_LOG_LEVEL: '{{ .l | default "info" }}'
       PINACT_GITHUB_TOKEN:
         sh: gh auth token
     cmds:
-      - (docker image inspect docker-pinact:local &>/dev/null || docker buildx bake --set *.args.APPLICATION_VERSION={{.APPLICATION_VERSION}}) && docker run --rm -v $(pwd):/repo -e PINACT_GITHUB_TOKEN={{.PINACT_GITHUB_TOKEN}} -e PINACT_LOG_LEVEL={{.PINACT_LOG_LEVEL}} -u $(id -u):$(id -g) docker-pinact:local {{.CLI_ARGS | default "run --diff"}}
+      - (docker image inspect docker-pinact:local &>/dev/null || docker buildx bake) &&docker run --rm -v $(pwd):/repo -e PINACT_GITHUB_TOKEN={{.PINACT_GITHUB_TOKEN}} -e PINACT_LOG_LEVEL={{.PINACT_LOG_LEVEL}} -u $(id -u):$(id -g) docker-pinact:local {{.CLI_ARGS | default "run --diff"}}
 
   # Git
   git:hooks:
